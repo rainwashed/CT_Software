@@ -1,43 +1,4 @@
-/* 1. Standard C Library Headers */
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include <time.h>
-
-/* 2. FreeRTOS Headers */
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/projdefs.h"
-#include "freertos/idf_additions.h"
-#include "portmacro.h"
-
-/* 3. ESP-IDF Platform Headers */
-#include "nvs.h"
-#include "nvs_flash.h"
-#include "esp_system.h"
-#include "esp_err.h"
-#include "esp_mac.h"
-#include "esp_random.h"
-#include "esp_netif.h"
-#include "esp_netif_types.h"
-
-/* 4. Networking and Protocol Headers */
-#include "esp_wifi.h"
-#include "esp_wifi_default.h"
-#include "esp_wifi_types_generic.h"
-#include "esp_event.h"
-#include "esp_event_base.h"
-#include "esp_http_server.h"
-#include "http_parser.h"
-
-/* 5. Logging (Macros defined before header) */
-#define LOG_LOCAL_LEVEL ESP_LOG_VERBOSE
-#include "esp_log.h"
-
-#define WIFI_SSID "test"
-#define WIFI_PASSWORD "password123"
-#define MAX_CONNECTIONS 2
+#include "main.h"
 
 static const char *TAG = "ws_echo_server";
 
@@ -148,7 +109,7 @@ static void send_async_callback(void *arg) {
     free(client);
 }
 
-static void broadcast(const char *msg) {
+void broadcast(const char *msg) {
     if (xSemaphoreTake(connected_clients_mutex, portMAX_DELAY)) {
         for (int i = 0; i < MAX_CONNECTIONS; i++) {
             async_client_t selected_client = connected_clients[i];
@@ -223,6 +184,7 @@ static void on_socket_client_disconnect(void *arg, esp_event_base_t base,
     }
 }
 
+/*
 static void simulate_sending_async_data() {
     while (1) {
         char msg[64];
@@ -233,6 +195,7 @@ static void simulate_sending_async_data() {
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
+*/
 
 static httpd_uri_t ws_route = {
     .method = HTTP_GET,
@@ -277,8 +240,10 @@ void app_main(void) {
     setup_wifi();
     setup_http_server();
     connected_clients_mutex = xSemaphoreCreateMutex();
-    xTaskCreate(simulate_sending_async_data, "simulate_async_data", 2048, NULL,
-                5, NULL);
+    /*
+     xTaskCreate(simulate_sending_async_data, "simulate_async_data", 2048, NULL,
+                 5, NULL);
+ */
 
     esp_register_shutdown_handler(cleanup);
 }
