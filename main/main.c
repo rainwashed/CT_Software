@@ -1,25 +1,39 @@
-#include "esp_err.h"
-#include "esp_event_base.h"
-#include "esp_log.h"
-#include "esp_netif.h"
-#include "esp_netif_types.h"
-#include "esp_wifi_default.h"
-#include "esp_wifi_types_generic.h"
-#include "http_parser.h"
-#include "nvs.h"
+/* 1. Standard C Library Headers */
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
-#define LOG_LOCAL_LEVEL ESP_LOG_VERBOSE
-#include "esp_event.h"
-#include "esp_http_server.h"
-#include "esp_mac.h"
-#include "esp_wifi.h"
+/* 2. FreeRTOS Headers */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/projdefs.h"
+#include "freertos/idf_additions.h"
+#include "portmacro.h"
+
+/* 3. ESP-IDF Platform Headers */
+#include "nvs.h"
 #include "nvs_flash.h"
+#include "esp_system.h"
+#include "esp_err.h"
+#include "esp_mac.h"
+#include "esp_random.h"
+#include "esp_netif.h"
+#include "esp_netif_types.h"
+
+/* 4. Networking and Protocol Headers */
+#include "esp_wifi.h"
+#include "esp_wifi_default.h"
+#include "esp_wifi_types_generic.h"
+#include "esp_event.h"
+#include "esp_event_base.h"
+#include "esp_http_server.h"
+#include "http_parser.h"
+
+/* 5. Logging (Macros defined before header) */
+#define LOG_LOCAL_LEVEL ESP_LOG_VERBOSE
+#include "esp_log.h"
 
 #define WIFI_SSID "test"
 #define WIFI_PASSWORD "password123"
@@ -75,7 +89,7 @@ void setup_wifi(void) {
 
 static esp_err_t ws_handler(httpd_req_t *req) {
     if (req->method == HTTP_GET) {
-        ESP_LOGI(TAG, "finished ws handshake");
+        ESP_LOGI(TAG, "finished ws handshake on sync branch");
         return ESP_OK;
     }
 
@@ -109,7 +123,116 @@ static esp_err_t ws_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
-static esp_err_t ws_async_handler(httpd_req_t *req) { return ESP_OK; }
+typedef struct {
+    httpd_handle_t handle;
+    int socketfd;
+    char *payload;
+} async_client_t;
+
+static async_client_t connected_clients[MAX_CONNECTIONS] = {};
+static SemaphoreHandle_t connected_clients_mutex;
+
+static void send_async_callback(void *arg) {
+    async_client_t *client = (async_client_t *)arg;
+    char *data = client->payload;
+    httpd_handle_t hd = client->handle;
+    int fd = client->socketfd;
+
+    httpd_ws_frame_t pkt;
+    memset(&pkt, 0, sizeof(httpd_ws_frame_t));
+    pkt.payload = (uint8_t *)data;
+    pkt.len = strlen(data);
+    pkt.type = HTTPD_WS_TYPE_TEXT;
+
+    httpd_ws_send_frame_async(hd, fd, &pkt);
+    free(client);
+}
+
+static void broadcast(const char *msg) {
+    if (xSemaphoreTake(connected_clients_mutex, portMAX_DELAY)) {
+        for (int i = 0; i < MAX_CONNECTIONS; i++) {
+            async_client_t selected_client = connected_clients[i];
+            if (selected_client.handle != NULL &&
+                selected_client.socketfd != -1) {
+                async_client_t *client = malloc(sizeof(async_client_t));
+                client->handle = selected_client.handle;
+                client->socketfd = selected_client.socketfd;
+                client->payload = strdup(msg);
+
+                esp_err_t ret = httpd_queue_work(client->handle,
+                                                 send_async_callback, client);
+
+                if (ret != ESP_OK) {
+                    free(client->payload);
+                    free(client);
+                }
+            }
+        }
+        xSemaphoreGive(connected_clients_mutex);
+
+        return;
+    }
+}
+
+static esp_err_t ws_async_handler(httpd_req_t *req) {
+    if (req->method == HTTP_GET) {
+        ESP_LOGI(TAG, "finished ws handshake on async branch");
+        int sfd = httpd_req_to_sockfd(req);
+        async_client_t new_client = {
+            .handle = req->handle,
+            .socketfd = sfd,
+        };
+
+        if (xSemaphoreTake(connected_clients_mutex, portMAX_DELAY)) {
+            for (int i = 0; i < MAX_CONNECTIONS; i++) {
+                if (connected_clients[i].handle == NULL ||
+                    connected_clients[i].socketfd == -1) {
+                    connected_clients[i] = new_client;
+                    ESP_LOGI(TAG,
+                             "added new socket on async branch; socketfd=%d",
+                             new_client.socketfd);
+                    break;
+                }
+            }
+            xSemaphoreGive(connected_clients_mutex);
+            return ESP_OK;
+        }
+    }
+
+    return ESP_OK;
+}
+
+static void on_socket_client_disconnect(void *arg, esp_event_base_t base,
+                                        int32_t event_id, void *event_data) {
+    int fd = *((int *)event_data);
+
+    ESP_LOGI(TAG, "client disconnected with socketfd=%d", fd);
+
+    if (xSemaphoreTake(connected_clients_mutex, portMAX_DELAY)) {
+        for (int i = 0; i < MAX_CONNECTIONS; i++) {
+            if (connected_clients[i].socketfd == fd) {
+                connected_clients[i] = (async_client_t){
+                    .socketfd = -1,
+                    .handle = NULL,
+                };
+                ESP_LOGI(TAG, "removed client from table on index=%d", i);
+                break;
+            }
+        }
+        xSemaphoreGive(connected_clients_mutex);
+    }
+}
+
+static void simulate_sending_async_data() {
+    while (1) {
+        char msg[64];
+        float random_num = (float)(esp_random() % 100);
+        snprintf(msg, sizeof(msg), "%s; time=%f", "Hello from async branch",
+                 random_num);
+        broadcast(msg);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
 
 static httpd_uri_t ws_route = {
     .method = HTTP_GET,
@@ -119,22 +242,27 @@ static httpd_uri_t ws_route = {
     .is_websocket = true,
 };
 
-/* static httpd_uri_t ws_route = {
-  .method = HTTP_GET,
-  .uri = "/",
-  .handler = ws_async_handler,
-  .user_ctx = NULL,
-  .is_websocket = true,
+static httpd_uri_t ws_async_route = {
+    .method = HTTP_GET,
+    .uri = "/async",
+    .handler = ws_async_handler,
+    .user_ctx = NULL,
+    .is_websocket = true,
 };
 
- */
 static httpd_handle_t server_handle;
 void setup_http_server(void) {
     httpd_config_t httpd_config = HTTPD_DEFAULT_CONFIG();
     ESP_ERROR_CHECK(httpd_start(&server_handle, &httpd_config));
 
     httpd_register_uri_handler(server_handle, &ws_route);
+    httpd_register_uri_handler(server_handle, &ws_async_route);
+    esp_event_handler_register(ESP_HTTP_SERVER_EVENT,
+                               HTTP_SERVER_EVENT_DISCONNECTED,
+                               &on_socket_client_disconnect, NULL);
 }
+
+void cleanup(void) { ESP_ERROR_CHECK(httpd_stop(server_handle)); }
 
 void app_main(void) {
     esp_err_t nvs_flash_err = nvs_flash_init();
@@ -148,4 +276,9 @@ void app_main(void) {
     ESP_LOGI(TAG, "Hello World!");
     setup_wifi();
     setup_http_server();
+    connected_clients_mutex = xSemaphoreCreateMutex();
+    xTaskCreate(simulate_sending_async_data, "simulate_async_data", 2048, NULL,
+                5, NULL);
+
+    esp_register_shutdown_handler(cleanup);
 }
