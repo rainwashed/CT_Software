@@ -38,7 +38,7 @@
 #define LOG_LOCAL_LEVEL ESP_LOG_VERBOSE
 #include "esp_log.h"
 
-#define WIFI_SSID "test"
+#define WIFI_SSID "MySuperAwesomeProject-CT_v1"
 #define WIFI_PASSWORD "password123"
 #define MAX_CONNECTIONS 2
 

@@ -1,4 +1,5 @@
 #include "main.h"
+#include <string.h>
 
 static const char *TAG = "ws_echo_server";
 
@@ -63,9 +64,16 @@ static esp_err_t ws_handler(httpd_req_t *req) {
 
     ESP_LOGI(TAG, "recv_buf=%s", recv_buf);
 
+    // This is some sample websocket data code
     const char *msg = "Hello websocket!";
     time_t unix_time = time(NULL);
     char msg_buffer[strlen(msg) + 32];
+
+
+    if (strcmp("ping", (char *)recv_buf) == 0) {
+        msg = "pong";
+    } 
+
     snprintf(msg_buffer, sizeof(msg_buffer), "%s; time=%lld", msg,
              (long long)unix_time);
 
